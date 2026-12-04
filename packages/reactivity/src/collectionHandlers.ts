@@ -1,5 +1,6 @@
 import {
   type Target,
+  getRawTarget,
   isReadonly,
   isShallow,
   toRaw,
@@ -7,7 +8,12 @@ import {
   toReadonly,
 } from './reactive'
 import { ITERATE_KEY, MAP_KEY_ITERATE_KEY, track, trigger } from './dep'
-import { ReactiveFlags, TrackOpTypes, TriggerOpTypes } from './constants'
+import {
+  ReactiveFlags,
+  ReactiveMode,
+  TrackOpTypes,
+  TriggerOpTypes,
+} from './constants'
 import {
   capitalize,
   extend,
@@ -30,11 +36,9 @@ const toShallow = <T extends unknown>(value: T): T => value
 const getProto = <T extends CollectionTypes>(v: T): any =>
   Reflect.getPrototypeOf(v)
 
-function createIterableMethod(
-  method: string | symbol,
-  isReadonly: boolean,
-  isShallow: boolean,
-) {
+function createIterableMethod(method: string | symbol, mode: ReactiveMode) {
+  const isReadonly = !!(mode & ReactiveMode.Readonly)
+  const isShallow = !!(mode & ReactiveMode.Shallow)
   return function (
     this: IterableCollections,
     ...args: unknown[]
@@ -93,10 +97,9 @@ function createReadonlyMethod(type: TriggerOpTypes): Function {
 
 type Instrumentations = Record<string | symbol, Function | number>
 
-function createInstrumentations(
-  readonly: boolean,
-  shallow: boolean,
-): Instrumentations {
+function createInstrumentations(mode: ReactiveMode): Instrumentations {
+  const readonly = !!(mode & ReactiveMode.Readonly)
+  const shallow = !!(mode & ReactiveMode.Shallow)
   const instrumentations: Instrumentations = {
     get(this: MapTypes, key: unknown) {
       // #1772: readonly(reactive(Map)) should return readonly + reactive version
@@ -261,14 +264,16 @@ function createInstrumentations(
   ] as const
 
   iteratorMethods.forEach(method => {
-    instrumentations[method] = createIterableMethod(method, readonly, shallow)
+    instrumentations[method] = createIterableMethod(method, mode)
   })
 
   return instrumentations
 }
 
-function createInstrumentationGetter(isReadonly: boolean, shallow: boolean) {
-  const instrumentations = createInstrumentations(isReadonly, shallow)
+function createInstrumentationGetter(mode: ReactiveMode) {
+  const isReadonly = !!(mode & ReactiveMode.Readonly)
+  const shallow = !!(mode & ReactiveMode.Shallow)
+  const instrumentations = createInstrumentations(mode)
 
   return (
     target: CollectionTypes,
@@ -282,7 +287,7 @@ function createInstrumentationGetter(isReadonly: boolean, shallow: boolean) {
     } else if (key === ReactiveFlags.IS_SHALLOW) {
       return shallow
     } else if (key === ReactiveFlags.RAW) {
-      return target
+      return getRawTarget(target, receiver, mode)
     }
 
     return Reflect.get(
@@ -296,20 +301,24 @@ function createInstrumentationGetter(isReadonly: boolean, shallow: boolean) {
 }
 
 export const mutableCollectionHandlers: ProxyHandler<CollectionTypes> = {
-  get: /*@__PURE__*/ createInstrumentationGetter(false, false),
+  get: /*@__PURE__*/ createInstrumentationGetter(ReactiveMode.Mutable),
 }
 
 export const shallowCollectionHandlers: ProxyHandler<CollectionTypes> = {
-  get: /*@__PURE__*/ createInstrumentationGetter(false, true),
+  get: /*@__PURE__*/ createInstrumentationGetter(
+    ReactiveMode.Mutable | ReactiveMode.Shallow,
+  ),
 }
 
 export const readonlyCollectionHandlers: ProxyHandler<CollectionTypes> = {
-  get: /*@__PURE__*/ createInstrumentationGetter(true, false),
+  get: /*@__PURE__*/ createInstrumentationGetter(ReactiveMode.Readonly),
 }
 
 export const shallowReadonlyCollectionHandlers: ProxyHandler<CollectionTypes> =
   {
-    get: /*@__PURE__*/ createInstrumentationGetter(true, true),
+    get: /*@__PURE__*/ createInstrumentationGetter(
+      ReactiveMode.Readonly | ReactiveMode.Shallow,
+    ),
   }
 
 function checkIdentityKeys(

@@ -22,3 +22,9 @@ export enum ReactiveFlags {
   RAW = '__v_raw',
   IS_REF = '__v_isRef',
 }
+
+export enum ReactiveMode {
+  Mutable = 0,
+  Readonly = 1 << 0,
+  Shallow = 1 << 1,
+}

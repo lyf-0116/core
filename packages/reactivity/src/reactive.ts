@@ -12,7 +12,7 @@ import {
   shallowReadonlyCollectionHandlers,
 } from './collectionHandlers'
 import type { RawSymbol, Ref, UnwrapRefSimple } from './ref'
-import { ReactiveFlags } from './constants'
+import { ReactiveFlags, ReactiveMode } from './constants'
 import { warn } from './warning'
 
 export interface Target {
@@ -33,6 +33,28 @@ export const shallowReadonlyMap: WeakMap<Target, any> = new WeakMap<
   Target,
   any
 >()
+
+export function getProxyMap(mode: ReactiveMode): WeakMap<Target, any> {
+  if (mode & ReactiveMode.Readonly) {
+    return mode & ReactiveMode.Shallow ? shallowReadonlyMap : readonlyMap
+  }
+  return mode & ReactiveMode.Shallow ? shallowReactiveMap : reactiveMap
+}
+
+export function getRawTarget(
+  target: Target,
+  receiver: object,
+  mode: ReactiveMode,
+): Target | undefined {
+  if (
+    receiver === getProxyMap(mode).get(target) ||
+    // receiver is not the reactive proxy, but has the same prototype
+    // this means the receiver is a user proxy of the reactive proxy
+    Object.getPrototypeOf(target) === Object.getPrototypeOf(receiver)
+  ) {
+    return target
+  }
+}
 
 enum TargetType {
   INVALID = 0,

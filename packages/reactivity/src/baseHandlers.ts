@@ -1,17 +1,19 @@
 import {
   type Target,
+  getRawTarget,
   isReadonly,
   isShallow,
   reactive,
-  reactiveMap,
   readonly,
-  readonlyMap,
-  shallowReactiveMap,
-  shallowReadonlyMap,
   toRaw,
 } from './reactive'
 import { arrayInstrumentations } from './arrayInstrumentations'
-import { ReactiveFlags, TrackOpTypes, TriggerOpTypes } from './constants'
+import {
+  ReactiveFlags,
+  ReactiveMode,
+  TrackOpTypes,
+  TriggerOpTypes,
+} from './constants'
 import { ITERATE_KEY, track, trigger } from './dep'
 import {
   hasChanged,
@@ -46,17 +48,14 @@ function hasOwnProperty(this: object, key: unknown) {
   return obj.hasOwnProperty(key as string)
 }
 
-class BaseReactiveHandler implements ProxyHandler<Target> {
-  constructor(
-    protected readonly _isReadonly = false,
-    protected readonly _isShallow = false,
-  ) {}
+class ReactiveHandler implements ProxyHandler<Target> {
+  constructor(protected readonly _mode: ReactiveMode) {}
 
   get(target: Target, key: string | symbol, receiver: object): any {
     if (key === ReactiveFlags.SKIP) return target[ReactiveFlags.SKIP]
 
-    const isReadonly = this._isReadonly,
-      isShallow = this._isShallow
+    const isReadonly = !!(this._mode & ReactiveMode.Readonly)
+    const isShallow = !!(this._mode & ReactiveMode.Shallow)
     if (key === ReactiveFlags.IS_REACTIVE) {
       return !isReadonly
     } else if (key === ReactiveFlags.IS_READONLY) {
@@ -64,24 +63,7 @@ class BaseReactiveHandler implements ProxyHandler<Target> {
     } else if (key === ReactiveFlags.IS_SHALLOW) {
       return isShallow
     } else if (key === ReactiveFlags.RAW) {
-      if (
-        receiver ===
-          (isReadonly
-            ? isShallow
-              ? shallowReadonlyMap
-              : readonlyMap
-            : isShallow
-              ? shallowReactiveMap
-              : reactiveMap
-          ).get(target) ||
-        // receiver is not the reactive proxy, but has the same prototype
-        // this means the receiver is a user proxy of the reactive proxy
-        Object.getPrototypeOf(target) === Object.getPrototypeOf(receiver)
-      ) {
-        return target
-      }
-      // early return undefined
-      return
+      return getRawTarget(target, receiver, this._mode)
     }
 
     const targetIsArray = isArray(target)
@@ -132,12 +114,6 @@ class BaseReactiveHandler implements ProxyHandler<Target> {
 
     return res
   }
-}
-
-class MutableReactiveHandler extends BaseReactiveHandler {
-  constructor(isShallow = false) {
-    super(false, isShallow)
-  }
 
   set(
     target: Record<string | symbol, unknown>,
@@ -145,9 +121,19 @@ class MutableReactiveHandler extends BaseReactiveHandler {
     value: unknown,
     receiver: object,
   ): boolean {
+    if (this._mode & ReactiveMode.Readonly) {
+      if (__DEV__) {
+        warn(
+          `Set operation on key "${String(key)}" failed: target is readonly.`,
+          target,
+        )
+      }
+      return true
+    }
+
     let oldValue = target[key]
     const isArrayWithIntegerKey = isArray(target) && isIntegerKey(key)
-    if (!this._isShallow) {
+    if (!(this._mode & ReactiveMode.Shallow)) {
       const isOldValueReadonly = isReadonly(oldValue)
       if (!isShallow(value) && !isReadonly(value)) {
         oldValue = toRaw(oldValue)
@@ -195,6 +181,16 @@ class MutableReactiveHandler extends BaseReactiveHandler {
     target: Record<string | symbol, unknown>,
     key: string | symbol,
   ): boolean {
+    if (this._mode & ReactiveMode.Readonly) {
+      if (__DEV__) {
+        warn(
+          `Delete operation on key "${String(key)}" failed: target is readonly.`,
+          target,
+        )
+      }
+      return true
+    }
+
     const hadKey = hasOwn(target, key)
     const oldValue = target[key]
     const result = Reflect.deleteProperty(target, key)
@@ -222,43 +218,19 @@ class MutableReactiveHandler extends BaseReactiveHandler {
   }
 }
 
-class ReadonlyReactiveHandler extends BaseReactiveHandler {
-  constructor(isShallow = false) {
-    super(true, isShallow)
-  }
-
-  set(target: object, key: string | symbol) {
-    if (__DEV__) {
-      warn(
-        `Set operation on key "${String(key)}" failed: target is readonly.`,
-        target,
-      )
-    }
-    return true
-  }
-
-  deleteProperty(target: object, key: string | symbol) {
-    if (__DEV__) {
-      warn(
-        `Delete operation on key "${String(key)}" failed: target is readonly.`,
-        target,
-      )
-    }
-    return true
-  }
-}
-
 export const mutableHandlers: ProxyHandler<object> =
-  /*@__PURE__*/ new MutableReactiveHandler()
+  /*@__PURE__*/ new ReactiveHandler(ReactiveMode.Mutable)
 
 export const readonlyHandlers: ProxyHandler<object> =
-  /*@__PURE__*/ new ReadonlyReactiveHandler()
+  /*@__PURE__*/ new ReactiveHandler(ReactiveMode.Readonly)
 
-export const shallowReactiveHandlers: MutableReactiveHandler =
-  /*@__PURE__*/ new MutableReactiveHandler(true)
+export const shallowReactiveHandlers: ProxyHandler<object> =
+  /*@__PURE__*/ new ReactiveHandler(ReactiveMode.Mutable | ReactiveMode.Shallow)
 
 // Props handlers are special in the sense that it should not unwrap top-level
 // refs (in order to allow refs to be explicitly passed down), but should
 // retain the reactivity of the normal readonly object.
-export const shallowReadonlyHandlers: ReadonlyReactiveHandler =
-  /*@__PURE__*/ new ReadonlyReactiveHandler(true)
+export const shallowReadonlyHandlers: ProxyHandler<object> =
+  /*@__PURE__*/ new ReactiveHandler(
+    ReactiveMode.Readonly | ReactiveMode.Shallow,
+  )
