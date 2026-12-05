@@ -151,6 +151,16 @@ describe('h()', () => {
     expect(vnode.$key$).toBe('my-key');
   });
 
+  it('should set vkey to 0', () => {
+    const vnode = h('div', { key: 0 });
+    expect(vnode.$key$).toBe(0);
+  });
+
+  it('should set vkey to an empty string', () => {
+    const vnode = h('div', { key: '' });
+    expect(vnode.$key$).toBe('');
+  });
+
   it('should set vkey to null when key is undefined', () => {
     const vnode = h('div', { key: undefined });
     expect(vnode.$key$).toBe(null);

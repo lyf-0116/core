@@ -106,6 +106,24 @@ describe('isSameVnode', () => {
     expect(isSameVnode(vnode1, vnode2, true)).toBe(true);
     expect(vnode1.$key$).toBe('1');
   });
+
+  it('should add falsy keys to old nodes on init', () => {
+    const cases = [0, ''];
+
+    for (const key of cases) {
+      const vnode1: any = {
+        $tag$: 'div',
+        $elm$: { nodeType: 9 },
+      };
+      const vnode2: any = {
+        $tag$: 'div',
+        $key$: key,
+        $elm$: { nodeType: 9 },
+      };
+      expect(isSameVnode(vnode1, vnode2, true)).toBe(true);
+      expect(vnode1.$key$).toBe(key);
+    }
+  });
 });
 
 describe('insertBefore', () => {

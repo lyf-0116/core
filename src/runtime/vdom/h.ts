@@ -21,7 +21,7 @@ export const h = (nodeName: any, vnodeData: any, ...children: d.ChildType[]): d.
     nodeName = transformTag(nodeName);
   }
   let child = null;
-  let key: string = null;
+  let key: string | number = null;
   let slotName: string = null;
   let simple = false;
   let lastSimple = false;
@@ -62,7 +62,7 @@ Empty objects can also be the cause, look for JSX comments that became objects.`
     if (BUILD.isDev && nodeName === 'input') {
       validateInputProperties(vnodeData);
     }
-    if (BUILD.vdomKey && vnodeData.key) {
+    if (BUILD.vdomKey && vnodeData.key != null) {
       key = vnodeData.key;
     }
     if (BUILD.slotRelocation && vnodeData.name) {
@@ -191,7 +191,7 @@ const convertToPrivate = (node: d.ChildNode): d.VNode => {
   if (typeof node.vtag === 'function') {
     const vnodeData = { ...node.vattrs };
 
-    if (node.vkey) {
+    if (node.vkey != null) {
       vnodeData.key = node.vkey;
     }
 

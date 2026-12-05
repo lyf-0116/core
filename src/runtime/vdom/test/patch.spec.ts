@@ -438,6 +438,67 @@ describe('renderer', () => {
       });
 
       describe('element reordering', () => {
+        it('matches the first old node when keys are duplicated', () => {
+          const item = (key: string | number, text: string) => h('div', { key }, text);
+          const vnode1 = h(
+            'div',
+            null,
+            item(1, 'one'),
+            item('duplicate', 'first'),
+            item('duplicate', 'second'),
+            item(2, 'two'),
+          );
+          const vnode2 = h(
+            'div',
+            null,
+            item('duplicate', 'first updated'),
+            item(2, 'two'),
+            item(1, 'one'),
+            item(3, 'three'),
+          );
+
+          patch(vnode0, vnode1);
+          const firstDuplicate = hostElm.children[1];
+
+          patch(vnode1, vnode2);
+          expect(hostElm.children[0]).toBe(firstDuplicate);
+          expect(hostElm.children[0].textContent).toBe('first updated');
+          expect(map(inner, hostElm.children)).toEqual(['first updated', 'two', 'one', 'three']);
+        });
+
+        it('preserves nodes with 0 and empty-string keys when reordered', () => {
+          const item = (key: string | number, text: string) => h('div', { key }, h('input', { value: text }));
+
+          const vnode1 = h(
+            'div',
+            null,
+            item(1, 'one'),
+            item(0, 'zero'),
+            item('', 'empty'),
+            item(2, 'two'),
+            item(3, 'three'),
+          );
+          const vnode2 = h(
+            'div',
+            null,
+            item(0, 'zero'),
+            item('', 'empty'),
+            item(3, 'three'),
+            item(1, 'one'),
+            item(2, 'two'),
+          );
+
+          patch(vnode0, vnode1);
+          const zeroInput = hostElm.children[1].querySelector('input');
+          const emptyInput = hostElm.children[2].querySelector('input');
+
+          patch(vnode1, vnode2);
+          expect(hostElm.children[0].querySelector('input')).toBe(zeroInput);
+          expect(hostElm.children[1].querySelector('input')).toBe(emptyInput);
+          expect(zeroInput.value).toBe('zero');
+          expect(emptyInput.value).toBe('empty');
+        });
+
         it('moves element forward', () => {
           const vnode1 = h('span', null, ...[1, 2, 3, 4].map(spanNum));
           const vnode2 = h('span', null, ...[2, 3, 1, 4].map(spanNum));

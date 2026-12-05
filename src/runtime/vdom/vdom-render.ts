@@ -460,9 +460,28 @@ const updateChildren = (
   let newEndVnode = newCh[newEndIdx];
   let node: Node;
   let elmToMove: d.VNode;
+  let oldKeyToIdx: Map<string | number, number> | null = null;
 
   // For template elements, we need to work with the content DocumentFragment
   const containerElm = newVNode.$tag$ === 'template' ? (parentElm as HTMLTemplateElement).content : parentElm;
+
+  if (BUILD.vdomKey && !isInitialRender) {
+    oldKeyToIdx = new Map();
+    for (i = oldStartIdx; i <= oldEndIdx; ++i) {
+      const oldVNode = oldCh[i];
+      const key = oldVNode && oldVNode.$key$;
+      if (key != null && oldVNode.$tag$ !== 'slot' && !oldKeyToIdx.has(key)) {
+        oldKeyToIdx.set(key, i);
+      }
+    }
+  }
+
+  const removeKeyedIndex = (vnode: d.VNode, idx: number) => {
+    const key = vnode && vnode.$key$;
+    if (oldKeyToIdx && key != null && oldKeyToIdx.get(key) === idx) {
+      oldKeyToIdx.delete(key);
+    }
+  };
 
   while (oldStartIdx <= oldEndIdx && newStartIdx <= newEndIdx) {
     if (oldStartVnode == null) {
@@ -480,6 +499,7 @@ const updateChildren = (
       // indices to reflect that. We don't need to move any DOM Nodes around
       // since things are matched up in order.
       patch(oldStartVnode, newStartVnode, isInitialRender);
+      removeKeyedIndex(oldStartVnode, oldStartIdx);
       oldStartVnode = oldCh[++oldStartIdx];
       newStartVnode = newCh[++newStartIdx];
     } else if (isSameVnode(oldEndVnode, newEndVnode, isInitialRender)) {
@@ -487,6 +507,7 @@ const updateChildren = (
       // decrement our end indices, and also likewise in this case we don't
       // need to move any DOM Nodes.
       patch(oldEndVnode, newEndVnode, isInitialRender);
+      removeKeyedIndex(oldEndVnode, oldEndIdx);
       oldEndVnode = oldCh[--oldEndIdx];
       newEndVnode = newCh[--newEndIdx];
     } else if (isSameVnode(oldStartVnode, newEndVnode, isInitialRender)) {
@@ -508,6 +529,7 @@ const updateChildren = (
         putBackInOriginalLocation(oldStartVnode.$elm$.parentNode, false);
       }
       patch(oldStartVnode, newEndVnode, isInitialRender);
+      removeKeyedIndex(oldStartVnode, oldStartIdx);
       // We need to move the element for `oldStartVnode` into a position which
       // will be appropriate for `newEndVnode`. For this we can use
       // `.insertBefore` and `oldEndVnode.$elm$.nextSibling`. If there is a
@@ -548,6 +570,7 @@ const updateChildren = (
         putBackInOriginalLocation(oldEndVnode.$elm$.parentNode, false);
       }
       patch(oldEndVnode, newStartVnode, isInitialRender);
+      removeKeyedIndex(oldEndVnode, oldEndIdx);
       // We've already checked above if `oldStartVnode` and `newStartVnode` are
       // the same node, so since we're here we know that they are not. Thus we
       // can move the element for `oldEndVnode` _before_ the element for
@@ -562,16 +585,13 @@ const updateChildren = (
       // in the JSX for a DOM element in the implementation of a Stencil
       // component.
       //
-      // First we check to see if there are any nodes in the array of old
-      // children which have the same key as the first node in the new
-      // children.
+      // First we check the key index built from the old children for a node
+      // with the same key as the first node in the new children.
       idxInOld = -1;
-      if (BUILD.vdomKey) {
-        for (i = oldStartIdx; i <= oldEndIdx; ++i) {
-          if (oldCh[i] && oldCh[i].$key$ !== null && oldCh[i].$key$ === newStartVnode.$key$) {
-            idxInOld = i;
-            break;
-          }
+      if (oldKeyToIdx && newStartVnode.$tag$ !== 'slot') {
+        const key = newStartVnode.$key$;
+        if (key != null) {
+          idxInOld = oldKeyToIdx.get(key) ?? -1;
         }
       }
 
@@ -585,6 +605,7 @@ const updateChildren = (
           node = createElm(oldCh && oldCh[newStartIdx], newVNode, newStartIdx);
         } else {
           patch(elmToMove, newStartVnode, isInitialRender);
+          removeKeyedIndex(elmToMove, idxInOld);
           // invalidate the matching old node so that we won't try to update it
           // again later on
           oldCh[idxInOld] = undefined;
@@ -670,7 +691,7 @@ export const isSameVnode = (leftVNode: d.VNode, rightVNode: d.VNode, isInitialRe
     }
     // if we're comparing the same node and it's the initial render,
     // let's set the $key$ property to the rightVNode so we don't cause re-renders
-    if (isInitialRender && !leftVNode.$key$ && rightVNode.$key$) {
+    if (isInitialRender && leftVNode.$key$ == null && rightVNode.$key$ != null) {
       leftVNode.$key$ = rightVNode.$key$;
     }
     return true;
