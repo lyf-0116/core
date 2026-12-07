@@ -30,6 +30,246 @@ export const TeleportEndKey: unique symbol = Symbol('_vte')
 
 export const isTeleport = (type: any): boolean => type.__isTeleport
 
+interface TeleportOrderEntry {
+  // the anchor pair that brackets this teleport's content inside the target
+  start: RendererNode
+  end: RendererNode
+  // the teleport's placeholder at its authored position in the page; its
+  // order in the host tree is the order the <Teleport> was written in
+  placeholder: RendererNode
+}
+
+// Blocks of the teleports currently mounted into each target, kept in
+// authored (template) order. Ordering must follow where the Teleports are
+// written in the page instead of the timing at which they happen to mount:
+// closing one overlay and opening it again (e.g. switching tabs) must restore
+// its authored slot instead of appending it after the survivors.
+const teleportOrders = new WeakMap<RendererElement, TeleportOrderEntry[]>()
+
+function getTeleportOrder(target: RendererElement): TeleportOrderEntry[] {
+  let entries = teleportOrders.get(target)
+  if (!entries) {
+    entries = []
+    teleportOrders.set(target, entries)
+  }
+  return entries
+}
+
+function removeTeleportOrderEntry(
+  target: RendererElement,
+  start: RendererNode | null | undefined,
+  end: RendererNode | null | undefined,
+): void {
+  const entries = teleportOrders.get(target)
+  if (!entries) return
+  const index = entries.findIndex(
+    entry => entry.start === start || entry.end === end,
+  )
+  if (index > -1) entries.splice(index, 1)
+}
+
+const DOCUMENT_POSITION_FOLLOWING = 4
+const DOCUMENT_POSITION_PRECEDING = 2
+const DOCUMENT_POSITION_DISCONNECTED = 1
+
+/**
+ * Compare the authored order of two host nodes. Returns -1 when `a` is
+ * before `b` in the host tree, 1 when it is after, and 0 when the order
+ * cannot be determined (e.g. nodes in unrelated detached trees of a custom
+ * renderer).
+ */
+function compareHostOrder(
+  a: RendererNode,
+  b: RendererNode,
+  {
+    parentNode,
+    nextSibling,
+  }: Pick<RendererOptions, 'parentNode' | 'nextSibling'>,
+): number {
+  if (a === b) return 0
+  const compareDocumentPosition = (a as any).compareDocumentPosition
+  if (typeof compareDocumentPosition === 'function') {
+    const position: number = compareDocumentPosition.call(a, b)
+    // Order bits are only meaningful for nodes in the same host tree; for
+    // disconnected/unrelated trees jsdom (and some renderers) still report
+    // implementation-specific order bits, so fall back to tree walking.
+    if (!(position & DOCUMENT_POSITION_DISCONNECTED)) {
+      if (position & DOCUMENT_POSITION_FOLLOWING) return -1
+      if (position & DOCUMENT_POSITION_PRECEDING) return 1
+    }
+  }
+  const chainA: RendererNode[] = []
+  const chainB: RendererNode[] = []
+  for (let node: RendererNode | null = a; node; node = parentNode(node)) {
+    chainA.push(node)
+  }
+  for (let node: RendererNode | null = b; node; node = parentNode(node)) {
+    chainB.push(node)
+  }
+  let i = chainA.length - 1
+  let j = chainB.length - 1
+  while (i >= 0 && j >= 0 && chainA[i] === chainB[j]) {
+    i--
+    j--
+  }
+  if (i < 0 || j < 0) {
+    // one node is an ancestor of the other
+    if (i < 0 && j >= 0) return -1
+    if (j < 0 && i >= 0) return 1
+    // the two nodes live in unrelated host trees: keep append order
+    return 0
+  }
+  const branchA = chainA[i]
+  const branchB = chainB[j]
+  for (
+    let sibling: RendererNode | null = branchA;
+    sibling;
+    sibling = nextSibling(sibling)
+  ) {
+    if (sibling === branchB) return -1
+  }
+  return 1
+}
+
+// First registered block whose authored placeholder comes after `placeholder`
+function findOrderSuccessor(
+  entries: TeleportOrderEntry[],
+  placeholder: RendererNode,
+  orderOps: Pick<RendererOptions, 'parentNode' | 'nextSibling'>,
+  self?: TeleportOrderEntry,
+): TeleportOrderEntry | undefined {
+  for (const entry of entries) {
+    if (entry === self) continue
+    if (compareHostOrder(placeholder, entry.placeholder, orderOps) < 0) {
+      return entry
+    }
+  }
+}
+
+// Drop registry entries whose anchor pair is no longer a direct child of the
+// target (e.g. the target was cleared externally between test/app runs).
+function pruneTeleportOrder(
+  target: RendererElement,
+  orderOps: Pick<RendererOptions, 'parentNode'>,
+): void {
+  const entries = teleportOrders.get(target)
+  if (!entries) return
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (
+      orderOps.parentNode(entry.start) !== target ||
+      orderOps.parentNode(entry.end) !== target
+    ) {
+      entries.splice(i, 1)
+    }
+  }
+}
+
+// Move a teleport's whole target block (anchors + content) to its authored
+// slot, right before `successor`'s start anchor (or at the end). The existing
+// nodes are moved with insertBefore, never recreated, so attached listeners
+// and focus/caret state stay on the original nodes.
+function repositionTeleportBlock(
+  vnode: TeleportVNode,
+  successor: TeleportOrderEntry | undefined,
+  internals: RendererInternals,
+): void {
+  const {
+    o: { insert },
+    m: move,
+  } = internals
+  const target = vnode.target!
+  const before = successor ? successor.start : null
+  if (vnode.targetStart) {
+    insert(vnode.targetStart, target, before)
+  }
+  insert(vnode.targetAnchor!, target, before)
+  if (
+    !pendingMounts.has(vnode) &&
+    vnode.shapeFlag & ShapeFlags.ARRAY_CHILDREN &&
+    !isTeleportDisabled(vnode.props)
+  ) {
+    const children = vnode.children as VNode[]
+    for (let i = 0; i < children.length; i++) {
+      move(children[i], target, vnode.targetAnchor!, MoveType.REORDER)
+    }
+  }
+}
+
+// Re-align an updated teleport's target block with its authored order among
+// the other teleports sharing the same target.
+function syncTeleportOrder(
+  vnode: TeleportVNode,
+  internals: RendererInternals,
+  previousTarget?: RendererElement | null,
+): void {
+  const target = vnode.target
+  const targetAnchor = vnode.targetAnchor
+  if (!target || !targetAnchor) return
+
+  // the `to` target changed: carry the entry over to the new target registry
+  if (previousTarget && previousTarget !== target) {
+    removeTeleportOrderEntry(previousTarget, vnode.targetStart, targetAnchor)
+  }
+
+  const orderOps = internals.o
+  const entries = getTeleportOrder(target)
+  pruneTeleportOrder(target, orderOps)
+  let entry = entries.find(candidate => candidate.end === targetAnchor)
+  if (!entry) {
+    entry = {
+      start: vnode.targetStart!,
+      end: targetAnchor,
+      placeholder: vnode.el!,
+    }
+    entries.push(entry)
+  } else {
+    entry.placeholder = vnode.el!
+  }
+
+  let desiredIndex = 0
+  for (const candidate of entries) {
+    if (candidate === entry) continue
+    if (
+      compareHostOrder(entry.placeholder, candidate.placeholder, orderOps) > 0
+    ) {
+      desiredIndex++
+    }
+  }
+  const currentIndex = entries.indexOf(entry)
+  if (desiredIndex === currentIndex) return
+
+  const successor = findOrderSuccessor(
+    entries,
+    entry.placeholder,
+    orderOps,
+    entry,
+  )
+  repositionTeleportBlock(vnode, successor, internals)
+
+  entries.splice(currentIndex, 1)
+  const insertIndex = successor ? entries.indexOf(successor) : entries.length
+  entries.splice(insertIndex, 0, entry)
+}
+
+// Adopt an SSR-hydrated block into the order registry without moving any
+// nodes: the server already wrote the blocks in authored order and hydration
+// must keep those exact nodes in place.
+function rememberHydratedTeleport(
+  vnode: TeleportVNode,
+  target: RendererElement,
+): void {
+  if (!vnode.targetStart || !vnode.targetAnchor || !vnode.el) return
+  const entries = getTeleportOrder(target)
+  if (!entries.some(entry => entry.end === vnode.targetAnchor)) {
+    entries.push({
+      start: vnode.targetStart,
+      end: vnode.targetAnchor,
+      placeholder: vnode.el,
+    })
+  }
+}
+
 const isTeleportDisabled = (props: VNode['props']): boolean =>
   props && (props.disabled || props.disabled === '')
 
@@ -131,8 +371,35 @@ export const TeleportImpl = {
     const mountToTarget = (vnode: TeleportVNode = n2) => {
       const disabled = isTeleportDisabled(vnode.props)
       const target = (vnode.target = resolveTarget(vnode.props, querySelector))
-      const targetAnchor = prepareAnchor(target, vnode, createText, insert)
-      if (target) {
+      let successor: TeleportOrderEntry | undefined
+      let orderAnchor: RendererNode | null = null
+      const entries = target ? getTeleportOrder(target) : null
+      if (entries) {
+        pruneTeleportOrder(target!, internals.o)
+        successor = findOrderSuccessor(entries, vnode.el!, internals.o)
+        orderAnchor = successor ? successor.start : null
+      }
+      // prepareAnchor always creates the anchor pair (even when the target is
+      // missing) so a later target change can move the existing anchors.
+      const targetAnchor = prepareAnchor(
+        target,
+        vnode,
+        createText,
+        insert,
+        orderAnchor,
+      )
+      if (entries && target) {
+        const entry: TeleportOrderEntry = {
+          start: vnode.targetStart!,
+          end: targetAnchor,
+          placeholder: vnode.el!,
+        }
+        entries.splice(
+          successor ? entries.indexOf(successor) : entries.length,
+          0,
+          entry,
+        )
+
         // #2652 we could be teleporting from a non-SVG tree into an SVG tree
         if (namespace !== 'svg' && isTargetSVG(target)) {
           namespace = 'svg'
@@ -309,6 +576,7 @@ export const TeleportImpl = {
         }
       }
       updateCssVars(n2, disabled)
+      syncTeleportOrder(n2, internals, n1.target)
     }
   },
 
@@ -340,6 +608,7 @@ export const TeleportImpl = {
     }
 
     if (target) {
+      removeTeleportOrderEntry(target, targetStart, targetAnchor)
       hostRemove(targetStart!)
       hostRemove(targetAnchor!)
     }
@@ -379,9 +648,13 @@ function moveTeleport(
   vnode: VNode,
   container: RendererElement,
   parentAnchor: RendererNode | null,
-  { o: { insert }, m: move }: RendererInternals,
+  internals: RendererInternals,
   moveType: TeleportMoveTypes = TeleportMoveTypes.REORDER,
 ): void {
+  const {
+    o: { insert, parentNode },
+    m: move,
+  } = internals
   // move target anchors if this is a target change.
   if (moveType === TeleportMoveTypes.TARGET_CHANGE) {
     // targetStart is only set by hydration when the start anchor is found
@@ -396,6 +669,10 @@ function moveTeleport(
   }
   const { el, anchor, shapeFlag, children, props } = vnode
   const isReorder = moveType === TeleportMoveTypes.REORDER
+  // Remember the placeholder's current parent so a re-order within the same
+  // main tree can be distinguished from a KeepAlive/Suspense move into a
+  // storage/pending container, which must not re-order the target block.
+  const mainParentBeforeMove = parentNode(el!)
   // move main view anchor if this is a re-order.
   if (isReorder) {
     insert(el!, container, parentAnchor)
@@ -420,6 +697,9 @@ function moveTeleport(
   // move main view anchor if this is a re-order.
   if (isReorder) {
     insert(anchor!, container, parentAnchor)
+    if (container === mainParentBeforeMove) {
+      syncTeleportOrder(vnode as TeleportVNode, internals)
+    }
   }
 }
 
@@ -537,6 +817,7 @@ function hydrateTeleport(
       }
     }
     updateCssVars(vnode, disabled)
+    rememberHydratedTeleport(vnode, target)
   } else if (disabled) {
     if (vnode.shapeFlag & ShapeFlags.ARRAY_CHILDREN) {
       hydrateDisabledTeleport(node, vnode)

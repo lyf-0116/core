@@ -859,8 +859,9 @@ describe('renderer: teleport', () => {
       expect(serializeInner(root)).toBe(
         `<div><!--teleport start--><!--teleport end--><!--teleport start--><!--teleport end--></div>`,
       )
-      // should append
-      expect(serializeInner(target)).toBe(`three<div>one</div><div>two</div>`)
+      // The first teleport is written before the second, so reopening it
+      // restores its authored slot instead of appending it after the survivor.
+      expect(serializeInner(target)).toBe(`<div>one</div><div>two</div>three`)
 
       // toggle the other teleport
       render(
