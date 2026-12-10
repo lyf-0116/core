@@ -16,6 +16,7 @@ import {
   patchTextContent,
 } from './dom-extras';
 import { hmrStart } from './hmr-component';
+import { cmpMetaMap } from './lazy-load-state';
 import { normalizeWatchers } from './normalize-watchers';
 import { createTime, installDevTools } from './profile';
 import { proxyComponent } from './proxy-component';
@@ -252,6 +253,10 @@ export const bootstrapLazy = (lazyBundles: d.LazyBundlesRuntimeData, options: d.
 
       if (!exclude.includes(tagName) && !customElements.get(tagName)) {
         cmpTags.push(tagName);
+        cmpMetaMap.set(tagName, cmpMeta);
+        if (cmpMeta.$tagName$ !== tagName) {
+          cmpMetaMap.set(cmpMeta.$tagName$, cmpMeta);
+        }
         customElements.define(
           tagName,
           proxyComponent(HostElement as any, cmpMeta, PROXY_FLAGS.isElementConstructor) as any,

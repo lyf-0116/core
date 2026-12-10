@@ -101,6 +101,7 @@ const KEEP_IMPORTS = new Set([
   'getAssetPath',
   'writeTask',
   'readTask',
+  'prefetchComponent',
   'getElement',
   'forceUpdate',
   'getRenderingRef',

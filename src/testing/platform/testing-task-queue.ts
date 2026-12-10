@@ -1,5 +1,6 @@
 import type * as d from '@stencil/core/internal';
 
+import { resetLazyLoadState } from '../../runtime/lazy-load-state';
 import { QueuedLoadModule } from './load-module';
 import {
   caughtErrors,
@@ -20,6 +21,7 @@ export function resetTaskQueue(): void {
   moduleLoaded.clear();
   queuedLoadModules.length = 0;
   caughtErrors.length = 0;
+  resetLazyLoadState();
 }
 
 /**

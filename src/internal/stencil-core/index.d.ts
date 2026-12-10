@@ -45,6 +45,7 @@ export {
   Mixin,
   MixinFactory,
   Prop,
+  prefetchComponent,
   readTask,
   render,
   resolveVar,

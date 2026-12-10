@@ -4,6 +4,17 @@ import { consoleError, loadModule, needsScopedSSR, styles } from '@platform';
 import type * as d from '../declarations';
 import { CMP_FLAGS, HOST_FLAGS } from '../utils/constants';
 import { expandPartSelectors, scopeCss } from '../utils/shadow-css';
+import {
+  cmpMetaMap,
+  deleteModuleLoadPromise,
+  getLoadedConstructor,
+  getLoadRetryCount,
+  getModuleLoadPromise,
+  incrementLoadRetryCount,
+  resetLoadRetryCount,
+  setLoadedConstructor,
+  setModuleLoadPromise,
+} from './lazy-load-state';
 import { computeMode } from './mode';
 import { normalizeWatchers } from './normalize-watchers';
 import { createTime, uniqueTime } from './profile';
@@ -11,6 +22,123 @@ import { proxyComponent, replayPendingSetterValues } from './proxy-component';
 import { MAX_LAZY_LOAD_RETRIES, PROXY_FLAGS } from './runtime-constants';
 import { getScopeId, registerStyle } from './styles';
 import { safeCall, scheduleUpdate } from './update-component';
+
+const getLazyBundleKey = (cmpMeta: d.ComponentRuntimeMeta) => cmpMeta.$lazyBundleId$ || cmpMeta.$tagName$;
+
+/**
+ * Load a lazy component's constructor, sharing the in-flight request between
+ * prefetches and element connections. A cached constructor is returned
+ * synchronously so that a prefetched component connects without another
+ * dynamic import.
+ *
+ * @param cmpMeta runtime metadata for the component
+ * @param hostRef the host element's runtime bookkeeping object
+ * @param hmrVersionId an optional HMR version ID
+ * @returns the constructor, an in-flight promise for it, or `undefined` when
+ * the retry budget has been exhausted
+ */
+const getConstructor = (
+  cmpMeta: d.ComponentRuntimeMeta,
+  hostRef: d.HostRef,
+  hmrVersionId?: string,
+): d.ComponentConstructor | Promise<d.ComponentConstructor | undefined> | undefined => {
+  const bundleKey = getLazyBundleKey(cmpMeta);
+  const loaded = !BUILD.hotModuleReplacement ? getLoadedConstructor(bundleKey) : undefined;
+  if (loaded) {
+    return loaded;
+  }
+
+  const inFlight = getModuleLoadPromise(bundleKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  // Retry attempts are counted per bundle so every element with the same tag
+  // shares the same budget. Once exhausted, do not issue another request.
+  if (!BUILD.hotModuleReplacement && getLoadRetryCount(bundleKey) >= MAX_LAZY_LOAD_RETRIES) {
+    return undefined;
+  }
+
+  const retryCount = getLoadRetryCount(bundleKey);
+  let CstrImport: Promise<d.ComponentConstructor | undefined> | d.ComponentConstructor | undefined;
+  try {
+    CstrImport = loadModule(cmpMeta, hostRef, hmrVersionId, retryCount);
+  } catch (e) {
+    incrementLoadRetryCount(bundleKey);
+    consoleError(e, hostRef.$hostElement$);
+    return undefined;
+  }
+
+  if (CstrImport && 'then' in CstrImport) {
+    const loadPromise = Promise.resolve(CstrImport).then(
+      (Cstr) => {
+        deleteModuleLoadPromise(bundleKey);
+        if (Cstr) {
+          if (!BUILD.hotModuleReplacement) {
+            setLoadedConstructor(bundleKey, Cstr);
+            resetLoadRetryCount(bundleKey);
+          }
+        } else if (!BUILD.hotModuleReplacement) {
+          incrementLoadRetryCount(bundleKey);
+        }
+        return Cstr;
+      },
+      (e): undefined => {
+        deleteModuleLoadPromise(bundleKey);
+        if (!BUILD.hotModuleReplacement) {
+          incrementLoadRetryCount(bundleKey);
+        }
+        consoleError(e, hostRef.$hostElement$);
+        return undefined;
+      },
+    );
+    setModuleLoadPromise(bundleKey, loadPromise);
+    return loadPromise;
+  }
+
+  if (CstrImport) {
+    if (!BUILD.hotModuleReplacement) {
+      setLoadedConstructor(bundleKey, CstrImport as d.ComponentConstructor);
+      resetLoadRetryCount(bundleKey);
+    }
+  } else if (!BUILD.hotModuleReplacement) {
+    incrementLoadRetryCount(bundleKey);
+  }
+  return CstrImport;
+};
+
+/**
+ * Prefetch the lazy bundle for a component tag before an element of that tag
+ * is connected to the DOM. Subsequent element connections reuse the loaded
+ * constructor rather than downloading the bundle again.
+ *
+ * @param tagName the registered custom element tag
+ * @param mode retained for API compatibility; styles are resolved per element
+ */
+export const prefetchComponent = async (tagName: string, mode?: string) => {
+  if (!BUILD.lazyLoad || BUILD.hydrateServerSide || typeof tagName !== 'string') {
+    return;
+  }
+
+  const cmpMeta = cmpMetaMap.get(tagName) ?? cmpMetaMap.get(tagName.toLowerCase());
+  if (!cmpMeta) {
+    return;
+  }
+
+  const hostRef = {
+    $hostElement$: undefined,
+    $modeName$: mode,
+  } as unknown as d.HostRef;
+
+  try {
+    const Cstr = getConstructor(cmpMeta, hostRef);
+    if (Cstr && 'then' in Cstr) {
+      await Cstr;
+    }
+  } catch {
+    // A later element connection will make a fresh attempt.
+  }
+};
 
 /**
  * Initialize a Stencil component given a reference to its host element, its
@@ -42,7 +170,7 @@ export const initializeComponent = async (
         // lazy loaded components
         // request the component's implementation to be
         // wired up with the host element
-        const CstrImport = loadModule(cmpMeta, hostRef, hmrVersionId);
+        const CstrImport = getConstructor(cmpMeta, hostRef, hmrVersionId);
         if (CstrImport && 'then' in CstrImport) {
           // Await creates a micro-task avoid if possible
           const endLoad = uniqueTime(
@@ -57,8 +185,7 @@ export const initializeComponent = async (
         if (!Cstr) {
           // The lazy bundle failed to load (e.g. a dropped network request).
           hostRef.$flags$ &= ~HOST_FLAGS.hasInitializedComponent;
-          hostRef.$loadRetryCount$ = (hostRef.$loadRetryCount$ ?? 0) + 1;
-          if (hostRef.$loadRetryCount$ < MAX_LAZY_LOAD_RETRIES) {
+          if (getLoadRetryCount(getLazyBundleKey(cmpMeta)) < MAX_LAZY_LOAD_RETRIES) {
             hostRef.$flags$ |= HOST_FLAGS.hasFailedLoad;
           }
           throw new Error(`Constructor for "${cmpMeta.$tagName$}#${hostRef.$modeName$}" was not found`);

@@ -500,6 +500,16 @@ export declare function setTagTransformer(transformer: TagTransformer): void;
 export declare function transformTag(tag: string): string;
 
 /**
+ * Prefetch the lazy-loaded bundle for a component tag before an element of
+ * that tag is connected to the DOM. When the element is later connected, the
+ * prefetched bundle is reused rather than downloaded again.
+ *
+ * @param tagName the registered custom element tag to prefetch
+ * @param mode retained for API compatibility
+ */
+export declare function prefetchComponent(tagName: string, mode?: string): Promise<void>;
+
+/**
  * @deprecated - Use `MixedInCtor` instead:
  * ```ts
  * import { MixedInCtor } from '@stencil/core';

@@ -1,15 +1,16 @@
 import { BUILD } from '@app-data';
 
 import type * as d from '../declarations';
+import { getLoadRetryCount, incrementLoadRetryCount, resetLoadRetryCount } from '../runtime/lazy-load-state';
 import { consoleDevError, consoleError } from './client-log';
 
 export const cmpModules = /*@__PURE__*/ new Map<string, { [exportName: string]: d.ComponentConstructor }>();
 
 /**
- * Tracks how many times a dynamic `import()` for a given lazy bundle has failed.
- * Used to cache bust the retry attempt in connected-callback.ts
+ * In-flight imports, keyed by bundle ID. Concurrent requests for the same
+ * bundle share one dynamic import instead of fetching the same package twice.
  */
-const failedLoadAttempts = /*@__PURE__*/ new Map<string, number>();
+const moduleLoadPromises = /*@__PURE__*/ new Map<string, Promise<d.ComponentConstructor | undefined>>();
 
 /**
  * We need to separate out this prefix so that Esbuild doesn't try to resolve
@@ -33,6 +34,7 @@ export const loadModule = (
   cmpMeta: d.ComponentRuntimeMeta,
   hostRef: d.HostRef,
   hmrVersionId?: string,
+  retryCount?: number,
 ): Promise<d.ComponentConstructor | undefined> | d.ComponentConstructor | undefined => {
   // loadModuleImport
   const exportName = cmpMeta.$tagName$.replace(/-/g, '_');
@@ -49,15 +51,21 @@ export const loadModule = (
   if (module) {
     return module[exportName];
   }
-  const retryCount = failedLoadAttempts.get(bundleId) ?? 0;
+  const existingLoad = !BUILD.hotModuleReplacement ? moduleLoadPromises.get(bundleId) : undefined;
+  if (existingLoad) {
+    return existingLoad;
+  }
+  // When called by the runtime, the retry count is provided from the runtime's
+  // shared bookkeeping. Direct callers fall back to the same shared map.
+  const loadRetryCount = retryCount ?? getLoadRetryCount(bundleId);
   const cacheBustParams = [
-    retryCount > 0 ? `s-retry=${retryCount}` : '',
+    loadRetryCount > 0 ? `s-retry=${loadRetryCount}` : '',
     BUILD.hotModuleReplacement && hmrVersionId ? `s-hmr=${hmrVersionId}` : '',
   ]
     .filter(Boolean)
     .join('&');
   /*!__STENCIL_STATIC_IMPORT_SWITCH__*/
-  return import(
+  const loadPromise = import(
     /* @vite-ignore */
     /* turbopackIgnore: true */
     /* webpackInclude: /\.entry\.js$/ */
@@ -67,14 +75,23 @@ export const loadModule = (
   ).then(
     (importedModule) => {
       if (!BUILD.hotModuleReplacement) {
-        failedLoadAttempts.delete(bundleId);
+        resetLoadRetryCount(bundleId);
         cmpModules.set(bundleId, importedModule);
+        moduleLoadPromises.delete(bundleId);
       }
       return importedModule[exportName];
     },
-    (e: Error) => {
-      failedLoadAttempts.set(bundleId, retryCount + 1);
+    (e: Error): undefined => {
+      moduleLoadPromises.delete(bundleId);
+      if (retryCount === undefined) {
+        incrementLoadRetryCount(bundleId);
+      }
       consoleError(e, hostRef.$hostElement$);
+      return undefined;
     },
   );
+  if (!BUILD.hotModuleReplacement) {
+    moduleLoadPromises.set(bundleId, loadPromise);
+  }
+  return loadPromise;
 };

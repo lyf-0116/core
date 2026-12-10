@@ -8,6 +8,7 @@ export {
   h,
   Host,
   Mixin,
+  prefetchComponent,
   readTask,
   render,
   setAssetPath,
